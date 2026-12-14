@@ -38,19 +38,23 @@ process.on('exit', () => {
 const fixtureDirectory = mkdtempSync(join(tmpdir(), 'dsh-preset-asar-'))
 tempDirs.push(fixtureDirectory)
 const ASAR = join(fixtureDirectory, 'app.asar')
-function fixtureAsar(executor = 'tool-executor-ptc') {
+function fixtureAsar(root = 'tool-executor-ptc', { extra = [], nested = [] } = {}) {
+  const registry = root.startsWith('tool-registry-')
   const contents = Buffer.from([
     '- insert:', '    - id: preset-ptc', "      name: '@deepseek-ai/dsh-agent-preset'",
     '      config:', '        id: ptc', '        plugins:',
     '          - id: tool-fs', "            name: '@deepseek-ai/dsh-tool-fs'",
-    '            config:', '              applyPatch: false',
+    ...(registry ? [] : ['            config:', '              applyPatch: false']),
     '          - id: delegation', '            name: cordis:group', '            group: true',
     '            config:', '              - id: tool-subagent',
     "                name: '@deepseek-ai/dsh-tool-subagent'",
     '                config:', '                  provider: spawn', '                  toolName: subagent',
-    `          - id: ${executor}`,
-    `            name: '@deepseek-ai/dsh-${executor === 'tool-presentation' ? 'agent-tool-presentation' : executor}'`,
-    ...(executor === 'tool-presentation' ? ['            config:', '              mode: native'] : []),
+    ...nested,
+    `          - id: ${root}`,
+    `            name: '@deepseek-ai/dsh-${root === 'tool-presentation' ? 'agent-tool-presentation' : root}'`,
+    ...(root === 'tool-presentation' ? ['            config:', '              mode: native'] : []),
+    ...extra,
+    ...(registry ? ['          - id: tool-document', "            name: '@deepseek-ai/dsh-tool-document'"] : []),
     '',
   ].join('\n'))
   let leaf = { size: contents.length, offset: '0' }
@@ -337,5 +341,51 @@ test('legacy selector and native executor bases both become concrete PTC presets
     }
   } finally {
     fixtureAsar()
+  }
+})
+
+test('upgrading a generated desktop block uses only the shipped registry family, with settings intact', t => {
+  t.after(() => fixtureAsar())
+  const path = syntheticPatch({ defaultPreset: 'heavy' })
+  generate(path)
+  const before = readFileSync(path, 'utf8')
+  fixtureAsar('tool-registry-ptc', {
+    extra: ['            disabled: true', '            config:', '              timeoutMs: 90000',
+      "              disabled: !!js process.platform === 'win32'"],
+    nested: ['              - id: tool-registry-native', "                name: '@deepseek-ai/dsh-tool-registry-native'"],
+  })
+  const preview = generate(path, ['--dry-run'])
+  assert.equal(readFileSync(path, 'utf8'), before)
+  assert.equal(preview.match(/- id: tool-registry-ptc\n +name: '@deepseek-ai\/dsh-tool-registry-ptc'/g)?.length, 2)
+  assert.equal(preview.match(/tool-document'/g)?.length, 2)
+  assert.equal(preview.match(/timeoutMs: 90000/g)?.length, 2)
+  assert.equal(preview.match(/disabled: !!js process.platform/g)?.length, 2)
+  assert.equal(preview.match(/              - id: tool-registry-native/g)?.length, 2)
+  assert.doesNotMatch(preview, /disabled: true|tool-executor|tool-office|applyPatch/)
+  generate(path)
+  const once = readFileSync(path, 'utf8')
+  assert.equal(once.slice(once.indexOf('- id: agent-preset-registry')), before.slice(before.indexOf('- id: agent-preset-registry')))
+  generate(path)
+  assert.equal(readFileSync(path, 'utf8'), once)
+})
+
+test('a native registry becomes PTC without falling back to a legacy package', t => {
+  t.after(() => fixtureAsar())
+  fixtureAsar('tool-registry-native')
+  const result = generate(syntheticPatch(), ['--dry-run', '--daily-only'])
+  assert.match(result, /- id: tool-registry-ptc\n +name: '@deepseek-ai\/dsh-tool-registry-ptc'/)
+  assert.doesNotMatch(result, /tool-registry-native|tool-executor|preset-heavy/)
+})
+
+test('ambiguous or missing root rows fail before modifying a profile', t => {
+  t.after(() => fixtureAsar())
+  const path = syntheticPatch()
+  const before = readFileSync(path, 'utf8')
+  for (const root of ['tool-registry-ptc', 'unknown']) {
+    fixtureAsar(root, { extra: root === 'unknown' ? [] : [
+      '          - id: tool-executor-ptc', "            name: '@deepseek-ai/dsh-tool-executor-ptc'",
+    ] })
+    assert.throws(() => generate(path), error => /expected one top-level/.test(String(error.stderr)))
+    assert.equal(readFileSync(path, 'utf8'), before)
   }
 })

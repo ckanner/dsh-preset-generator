@@ -17,6 +17,16 @@ node src/gen-presets.mjs --daily-only # 文件里已有 heavy 时拒绝
 操作，不会把已有内容当作空文件处理。
 新文件以独占方式创建，运行期间其他程序抢先写入的补丁不会被覆盖。
 
+## 桌面版升级到 DSH 0.3.0-rc.1
+
+[此版本](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)将工具执行器改为根注册表。先备份 profile patch，运行
+`node src/gen-presets.mjs --dry-run` 预览。它只打印新块，不读取或校验现有 patch。
+非默认路径可用 `--profile DIR` 或 `--asar PATH`。核对生成行内部有无需另行保留的自定义设置后，去掉 `--dry-run` 再生成。
+
+生成器跟随已安装的 PTC 基底，保留 `tool-registry-ptc`、`tool-document`、嵌套组及 `!!js` 表达式。
+未指定 `tool-fs.applyPatch` 时，`apply_patch` 默认跟随 `edit`；如需停用，请核对实际预设。
+基底须有且仅有一个顶级根。旧的 `tool-executor-*` 基底继续使用执行器，旧 `tool-presentation` 仍转成具体 PTC 执行器。
+
 ## 为什么需要它
 
 DSH 的 agent preset **没有继承**。一个 preset 的 `plugins` 列表就是它完整的组合，而 patch 是**整体替换**一个条目而不是合并进去。所以自定义 preset 必须把基底 preset 重述一遍 —— 而基底随应用一起发布、会随 DSH 升级变化，手抄注定跟不上。
@@ -33,8 +43,8 @@ DSH 的 agent preset **没有继承**。一个 preset 的 `plugins` 列表就是
 
 | preset | 基底 | 策略 |
 |---|---|---|
-| `daily`（日常） | 自带的 `ptc` preset | PTC executor；标记为日常编码 |
-| `heavy`（重活） | 同一个 `ptc` preset | 相同的 executor 策略；标记为重活 |
+| `daily`（日常） | 自带的 `ptc` preset | PTC 根；标记为日常编码 |
+| `heavy`（重活） | 同一个 `ptc` preset | 相同的 PTC 策略；标记为重活 |
 
 两个 preset 都使用 PTC。LCU 通过 PTC 的 `cua` 桥暴露 ChatGPT 应用的 Computer/Browser runtime；`cua.getApp`、`cua.getTab`、截图和 handle 方法都经 `run_code` 运行，重活不再切换到 native executor 的直接 `js` 工具。目前生成的插件列表使用相同策略；GUI 与 Codex 委派是否可用取决于另外挂载的 provider 和各自 allowlist，`heavy` 这个名字本身不授予这些能力。
 
@@ -62,7 +72,7 @@ DSH 的 agent preset **没有继承**。一个 preset 的 `plugins` 列表就是
 npm test    # 跨平台 CLI/ASAR 夹具及 SDK composition 契约
 ```
 
-测试使用合成 ASAR 与 profile patch，配置保留、幂等、旧 selector 和新 executor 行都会在没有桌面应用的 CI 上实际执行。它们不认证用户已安装的应用，也不调用模型。
+测试使用合成 ASAR 与 profile patch，在没有桌面应用的 CI 上验证配置保留、幂等、旧 selector、executor 和新版 registry 行。它们不认证用户已安装的应用，也不调用模型。
 
 ## SDK composition API
 
@@ -82,7 +92,11 @@ const composition = createSdkPtcComposition({
 const admission = validateSdkPtcAdmission(composition, observed, { requireImages: true })
 ```
 
-`baseRows` 是宿主解析完配置后的有效 JSON 插件行，id 必须唯一，不能传未展开的 `insert` 指令。overlay 禁用 native executor、启用 PTC、设置 `tool-fs.applyPatch: false`，同时保留已提供的 fs/PTC 配置。已知的旧 `tool-presentation` 行也会被禁用。SDK profile 拒绝 `desktop`；不提供 `baseRows` 时，只产生官方最小 SDK PTC patch，不声称检查过自定义配置。
+`baseRows` 是宿主解析后的有效 JSON 插件行，id 必须唯一，拒绝未展开的 `insert` 和 `desktop` profile。请提供实际根行或用已安装的 PTC 包生成 `ptcEvidence`，不按版本号猜测。
+
+- `tool-registry-*` 行或 `@deepseek-ai/dsh-tool-registry-ptc` 选择[官方 registry overlay](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/apps/cli/config/examples/ptc.yml)：禁用 native、启用 PTC，保留配置和文件工具策略。
+- `tool-executor-*` 行或 `@deepseek-ai/dsh-tool-executor-ptc` 使用旧 overlay，仍设 `tool-fs.applyPatch: false`。两种依据都没有时按 v1 向后兼容，**不适用于新版 SDK**。
+- 两种实现冲突时报错；若有 `tool-presentation` 行则禁用。v1 观测字段 `executor`、`activeExecutors` 表示模式而非包名；仍需实际探测 `run_code`，静态证据不能代替运行验证。
 
 返回的 `digest` 绑定 profile、策略、基底、overlay 和 bundle 证据。`compositionDigest(value)` 对规范化 JSON 求哈希；`files` 是相对路径到确切文本的映射。`inspectPtcBundle` 返回各文件哈希、实际 manifest exports 和描述性的源码线索，始终保留 `outputContract: 'unknown'`：rc.3 release 与后续 master 可能同为 `0.2.2-rc.3`，但 exports 与图片/输出语义不同，因此版本必须附带源码身份。参见 [release PTC manifest](https://github.com/deepseek-ai/deepseek-harness/blob/38a6a5c965aa99ab525161efb7cc5cf1fe62fced/packages/core/tool-executor-ptc/package.json) 与[后续 manifest](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/core/tool-executor-ptc/package.json)。
 

@@ -37,6 +37,7 @@ import { closeSync, openSync, readFileSync, readSync, writeFileSync } from 'node
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { PRESETS } from './policy.mjs'
+import { rootFamily } from './tool-roots.mjs'
 
 // ---------------------------------------------------------------------------
 // Defaults
@@ -49,13 +50,6 @@ const DEFAULT_PROFILE = join(homedir(), '.dsh', 'profiles', 'desktop')
 
 const BEGIN = '# >>> BEGIN generated presets (scripts/gen-presets.mjs) >>>'
 const END = '# <<< END generated presets <<<'
-
-/** The two presets this script owns. Both are PTC: LCU now exposes its
- * Computer/Browser runtime through the PTC `cua` bridge, not a native `js` tool.
- * DSH 0.2.2 deprecates the presentation selector in favour of mounting
- * `dsh-tool-executor-ptc` directly. */
-// The pure SDK API consumes the same policies without running this CLI or
-// writing the user's desktop profile. LCU attachment remains a separate grant.
 
 // ---------------------------------------------------------------------------
 // Minimal asar reader (Electron's asar is a simple header + flat blob)
@@ -97,73 +91,64 @@ function readAsarFile(asarPath, innerPath) {
 /** Indentation (0-based column of the first non-space char); -1 for blank lines. */
 const indentOf = (line) => (line.trim() === '' ? -1 : line.search(/\S/))
 
-/** Index of the child row `- id: <rowId>` inside a plugin list. */
-function findRow(lines, rowId) {
-  const index = lines.findIndex((line) => line.trim().startsWith(`- id: ${rowId}`))
-  if (index < 0) throw new Error(`plugin row not found: ${rowId}`)
-  return index
+/** Only direct plugins can select the preset root. Leave nested groups alone. */
+function pluginRows(lines) {
+  const rows = []
+  for (const [index, line] of lines.entries()) {
+    const match = /^( *)- id:\s+(\S+)\s*(?:#.*)?$/.exec(line)
+    if (match) rows.push({ index, indent: match[1].length, id: match[2] })
+  }
+  const depth = Math.min(...rows.map(row => row.indent))
+  return rows.filter(row => row.indent === depth)
 }
 
 /**
- * Iterate the direct/indirect body lines of the row starting at `start`,
- * stopping at the next row or any line dedented to the row's own level.
+ * Find a direct field, never a similarly named option inside config.
  */
-function* body(lines, start) {
+function rowField(lines, start, key) {
   const base = indentOf(lines[start])
   for (let i = start + 1; i < lines.length; i += 1) {
     const ind = indentOf(lines[i])
     if (ind === -1) continue
-    if (ind <= base) return
-    yield i
+    if (ind <= base) break
+    if (ind === base + 2 && lines[i].trim().startsWith(`${key}:`)) return i
   }
+  return -1
 }
 
-/**
- * Remove `disabled: true` from one row, turning it on.
- * @returns a new line array
- */
 function enableRow(lines, rowId) {
-  const start = findRow(lines, rowId)
-  for (const i of body(lines, start)) {
-    if (lines[i].trim().startsWith('disabled:')) {
-      return lines.filter((_, k) => k !== i)
-    }
-  }
-  return lines // already enabled — idempotent
+  const start = pluginRows(lines).find(row => row.id === rowId)?.index
+  if (start === undefined) throw new Error(`plugin row not found: ${rowId}`)
+  const disabled = rowField(lines, start, 'disabled')
+  return lines.filter((_, index) => index !== disabled)
 }
 
-/** Replace the base's tool-presentation selector with the concrete executor.
- *
- * DSH 0.2.2 carries `@deepseek-ai/dsh-tool-executor-ptc` in the base preset and
- * deprecates `@deepseek-ai/dsh-agent-tool-presentation`. Older bases still have
- * the selector with a `mode:` field. Both shapes are accepted here: the row is
- * replaced in place, so the custom preset asks for the executor directly and
- * never mounts the deprecated selector.
+/** Keep the installed root family, including PTC options and !!js expressions.
+ * Only pre-0.2.2 selectors and native roots need replacing.
  */
 function setPresentation(lines, presentation) {
-  const rowId = `tool-executor-${presentation}`
-  const rowName = `@deepseek-ai/dsh-tool-executor-${presentation}`
-  const start = lines.findIndex((line) => {
-    const text = line.trim()
-    return /^- id: tool-executor-(native|ptc)$/.test(text) || text === '- id: tool-presentation'
-  })
-  if (start < 0) throw new Error('base preset has no tool-presentation or tool-executor row')
+  const roots = pluginRows(lines).filter(({ id }) => id === 'tool-presentation' || rootFamily(id))
+  if (roots.length !== 1) {
+    throw new Error(`expected one top-level tool-registry, tool-executor or tool-presentation row; found ${roots.length}`)
+  }
+  const [{ index: start, id, indent }] = roots
+  const family = rootFamily(id) ?? 'executor'
+  const rowId = `tool-${family}-${presentation}`
+  const rowName = `@deepseek-ai/dsh-${rowId}`
+  if (id === rowId) {
+    const name = lines[rowField(lines, start, 'name')]
+    if (name?.trim().match(/^name:\s*['"]([^'"]+)['"]\s*(?:#.*)?$/)?.[1] !== rowName) {
+      throw new Error(`expected ${rowName} for ${rowId}`)
+    }
+    return enableRow(lines, rowId)
+  }
 
-  const base = indentOf(lines[start])
-  const indent = lines[start].slice(0, base)
+  const pad = ' '.repeat(indent)
   let end = start + 1
-  while (end < lines.length) {
-    const ind = indentOf(lines[end])
-    if (ind !== -1 && ind <= base) break
-    end += 1
-  }
-  const trailing = []
-  while (end > start + 1 && lines[end - 1].trim() === '') {
-    trailing.unshift(lines[end - 1])
-    end -= 1
-  }
-  const replacement = [`${indent}- id: ${rowId}`, `${indent}  name: '${rowName}'`]
-  return [...lines.slice(0, start), ...replacement, ...trailing, ...lines.slice(end)]
+  while (end < lines.length && (indentOf(lines[end]) === -1 || indentOf(lines[end]) > indent)) end += 1
+  while (end > start + 1 && lines[end - 1].trim() === '') end -= 1
+  const replacement = [`${pad}- id: ${rowId}`, `${pad}  name: '${rowName}'`]
+  return [...lines.slice(0, start), ...replacement, ...lines.slice(end)]
 }
 
 /** Extract the `plugins:` sub-tree (the row list) from a preset patch file. */
@@ -324,7 +309,7 @@ function main() {
   const baseLines = readAsarFile(opts.asar, BASE_PRESET).toString('utf8').split('\n')
   const { body, basePlugins, specs } = buildBlock(baseLines, opts)
   const verb = opts.dryRun ? 'would write' : 'wrote'
-  const rowCount = basePlugins.filter((line) => /^\s*- id: /.test(line)).length
+  const rowCount = pluginRows(basePlugins).length
 
   if (opts.dryRun) {
     process.stdout.write(`${BEGIN}\n${body}\n${END}\n`)

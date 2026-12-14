@@ -20,6 +20,20 @@ run without treating existing content as empty.
 New-file creation is exclusive: a patch created by another writer during the
 run is not overwritten.
 
+## Upgrading Desktop to DSH 0.3.0-rc.1
+
+[This release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1) replaces tool executors with root registries.
+Back up the profile patch and preview with `node src/gen-presets.mjs --dry-run`.
+The preview prints only the generated block; it does not read or validate your existing patch.
+Use `--profile DIR` for another profile and `--asar PATH` for another installation.
+Review local customizations inside the managed preset rows before running without `--dry-run`.
+
+The generator copies the installed PTC preset, including `tool-registry-ptc`,
+`tool-document`, nested groups and `!!js` expressions. With no explicit `tool-fs.applyPatch`,
+`apply_patch` now follows `edit`. Check the effective preset if you require an explicit opt-out.
+Exactly one top-level root is expected. Older `tool-executor-*` bases stay on executors;
+a legacy `tool-presentation` selector still becomes a concrete PTC executor.
+
 ## Why this exists
 
 DSH agent presets have **no inheritance**. A preset's `plugins` list is its complete composition, and a patch
@@ -43,8 +57,8 @@ make this script **append a second block** instead of replacing the first.
 
 | Preset | Base | Policy |
 |---|---|---|
-| `daily` (日常) | the shipped `ptc` preset | PTC executor; daily coding label |
-| `heavy` (重活) | the same `ptc` preset | the same executor policy; heavy work label |
+| `daily` (日常) | the shipped `ptc` preset | PTC root; daily coding label |
+| `heavy` (重活) | the same `ptc` preset | the same PTC policy; heavy work label |
 
 Both presets use PTC. LCU exposes its ChatGPT-app Computer/Browser runtime through the PTC `cua`
 bridge: `cua.getApp`, `cua.getTab`, screenshots and handle methods all run through `run_code`, so
@@ -88,7 +102,7 @@ npm test    # portable CLI/ASAR fixtures and SDK composition contracts
 ```
 
 The tests use a synthetic ASAR and profile patch, so preservation, idempotency,
-legacy selectors and direct executor rows run on CI without a desktop app. They
+legacy selectors, executors and registry rows run on CI without a desktop app. They
 do not certify a user's installed application or call a model.
 
 ## SDK composition API
@@ -111,13 +125,19 @@ const composition = createSdkPtcComposition({
 const admission = validateSdkPtcAdmission(composition, observed, { requireImages: true })
 ```
 
-`baseRows` are effective JSON plugin rows with unique ids, after the host has
-resolved its configuration; nested patch `insert` directives are rejected. The
-overlay disables the native executor, enables PTC, and sets
-`tool-fs.applyPatch: false`, preserving supplied fs/PTC configuration. A known
-legacy `tool-presentation` row is disabled too. `desktop` is refused as an SDK
-profile. Absent `baseRows`, the result is the official minimal SDK PTC patch; it
-does not claim to have inspected custom configuration.
+`baseRows` are effective JSON plugin rows with unique ids; raw `insert` directives and
+the `desktop` runtime profile are rejected. Supply the actual root rows or `ptcEvidence`
+from the installed PTC package. The SDK does not guess from a version number.
+
+- `tool-registry-*` rows or `@deepseek-ai/dsh-tool-registry-ptc` select the
+  [official registry overlay](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/apps/cli/config/examples/ptc.yml): disable native and enable PTC,
+  leaving all `config` values and file-tool policy untouched.
+- `tool-executor-*` rows or `@deepseek-ai/dsh-tool-executor-ptc` select the legacy overlay,
+  including `tool-fs.applyPatch: false`. This is also the v1 compatibility fallback when
+  neither rows nor evidence identify a family. It is **not** a 0.3 SDK patch.
+- Mixed families are rejected. A supplied `tool-presentation` row is disabled.
+  The v1 observation fields `executor` and `activeExecutors` describe the selected
+  mode, not package names. Probe `run_code`; static evidence is not runtime admission.
 
 The returned `digest` binds the profile, policy, base, overlay and bundle
 evidence. `compositionDigest(value)` hashes canonical JSON; files are supplied as

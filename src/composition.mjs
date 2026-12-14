@@ -1,6 +1,7 @@
 /** Pure SDK composition and observation checks; importing this module performs no I/O. */
 import { createHash } from 'node:crypto'
 import { presetPolicy } from './policy.mjs'
+import { rootFamily, ptcPackageFamily } from './tool-roots.mjs'
 
 export { PRESETS, presetPolicy } from './policy.mjs'
 export const COMPOSITION_PROTOCOL = 1
@@ -34,9 +35,9 @@ function identityOf(composition) {
  * Versions alone deliberately cannot select the output protocol.
  */
 export function inspectPtcBundle({ packageJson, files, sourceRevision } = {}) {
-  if (!record(packageJson) || packageJson.name !== '@deepseek-ai/dsh-tool-executor-ptc'
+  if (!record(packageJson) || !ptcPackageFamily(packageJson.name)
     || typeof packageJson.version !== 'string' || !packageJson.version) {
-    throw new TypeError('Expected the actual dsh-tool-executor-ptc package manifest')
+    throw new TypeError('Expected the actual dsh-tool-registry-ptc or dsh-tool-executor-ptc package manifest')
   }
   if (!record(files) || !Object.keys(files).length || Object.entries(files).some(([name, value]) =>
     !name || name.startsWith('/') || name.split('/').includes('..') || typeof value !== 'string')) {
@@ -86,20 +87,33 @@ export function createSdkPtcComposition({ runtimeProfile = 'sdk', preset = 'heav
     rows.set(row.id, row)
   }
   if (ptcEvidence !== undefined && (!record(ptcEvidence) || ptcEvidence.version !== COMPOSITION_PROTOCOL
-    || ptcEvidence.kind !== 'static-bundle' || !/^[a-f0-9]{64}$/.test(ptcEvidence.bundleDigest))) {
+    || ptcEvidence.kind !== 'static-bundle' || !ptcPackageFamily(ptcEvidence.package)
+    || !/^[a-f0-9]{64}$/.test(ptcEvidence.bundleDigest))) {
     throw new TypeError('ptcEvidence must be an inspectPtcBundle result')
   }
+  const families = new Set([...rows.keys()].map(rootFamily).filter(Boolean))
+  if (ptcEvidence) families.add(ptcPackageFamily(ptcEvidence.package))
+  if (families.size > 1) throw new TypeError('Conflicting registry and executor rows or PTC bundle evidence')
+  // Without a row or manifest, preserve the original v1 default and digest.
+  const registry = families.has('registry')
   const configFor = id => {
     const config = rows.get(id)?.config
     if (config !== undefined && !record(config)) throw new TypeError(`${id}.config must be an object`)
     return structuredClone(config ?? {})
   }
-  const overlay = [
-    ...(rows.has('tool-presentation') ? [{ id: 'tool-presentation', disabled: true }] : []),
-    { id: 'tool-executor-native', disabled: true },
-    { id: 'tool-executor-ptc', disabled: false, ...(rows.has('tool-executor-ptc') ? { config: configFor('tool-executor-ptc') } : {}) },
-    { id: 'tool-fs', config: { ...configFor('tool-fs'), applyPatch: false } },
-  ]
+  // New DSH needs only the two switches. Omitting config preserves every
+  // supplied option, including edit/applyPatch policy and PTC limits.
+  const overlay = []
+  if (rows.has('tool-presentation')) overlay.push({ id: 'tool-presentation', disabled: true })
+  if (registry) {
+    overlay.push({ id: 'tool-registry-native', disabled: true }, { id: 'tool-registry-ptc', disabled: false })
+  } else {
+    overlay.push(
+      { id: 'tool-executor-native', disabled: true },
+      { id: 'tool-executor-ptc', disabled: false, ...(rows.has('tool-executor-ptc') ? { config: configFor('tool-executor-ptc') } : {}) },
+      { id: 'tool-fs', config: { ...configFor('tool-fs'), applyPatch: false } },
+    )
+  }
   const composition = {
     version: COMPOSITION_PROTOCOL, runtimeProfile, presetPolicy: policy.id,
     overlay,

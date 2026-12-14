@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Support [DSH 0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1).
+Regenerate desktop presets after upgrading: the shipped PTC root now uses
+`tool-registry-ptc`, and `tool-document` replaces `tool-office`. Both managed
+presets keep the shipped PTC configuration. A missing or ambiguous desktop
+root fails before writing. Older executor and selector bases remain supported.
+
+The SDK detects registry rows or a registry manifest and emits the [official overlay](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/apps/cli/config/examples/ptc.yml)
+without changing file-tool policy. Contradictory families are rejected. Protocol
+v1, runtime admission, and the legacy fallback without evidence are unchanged.
+
 ## 0.4.0
 
 Export a pure ESM SDK composition API alongside the existing desktop CLI.

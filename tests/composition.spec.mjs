@@ -41,6 +41,36 @@ test('SDK patches preserve known config and remove an obsolete selector without 
   assert.deepEqual(baseRows, before)
 })
 
+const registry = inspectPtcBundle({
+  packageJson: { name: '@deepseek-ai/dsh-tool-registry-ptc', version: '0.3.0-rc.1' },
+  files: { 'lib/index.js': 'new PtcToolRegistry(ctx, options).mountRoot()' },
+})
+
+test('registry rows or manifest select the official two-switch SDK overlay without replacing config', () => {
+  const baseRows = [{ id: 'tool-registry-native' },
+    { id: 'tool-registry-ptc', disabled: true, config: { timeoutMs: 90000 } },
+    { id: 'tool-fs', config: { edit: false, applyPatch: true } }]
+  const before = structuredClone(baseRows)
+  const expected = [{ id: 'tool-registry-native', disabled: true }, { id: 'tool-registry-ptc', disabled: false }]
+  assert.deepEqual(createSdkPtcComposition({ baseRows }).overlay, expected)
+  assert.deepEqual(createSdkPtcComposition({ ptcEvidence: registry }).overlay, expected)
+  const value = createSdkPtcComposition({ baseRows, ptcEvidence: registry })
+  assert.deepEqual(value.overlay, expected)
+  assert.deepEqual(baseRows, before)
+  assert.equal(value.provenance.staticEvidence.package, '@deepseek-ai/dsh-tool-registry-ptc')
+  assert.equal(validateSdkPtcAdmission(value, observation(value)).eligible, true)
+  assert.equal(validateSdkPtcAdmission(value, observation(value, { bundleDigest: current.bundleDigest })).eligible, false)
+  assert.deepEqual(createSdkPtcComposition().overlay, createSdkPtcComposition({ ptcEvidence: release }).overlay)
+})
+
+test('conflicting SDK row and package families are rejected, even if the extra root is disabled', () => {
+  const baseRows = [{ id: 'tool-registry-native' }, { id: 'tool-executor-ptc', disabled: true }]
+  assert.throws(() => createSdkPtcComposition({ baseRows }), /Conflicting/)
+  assert.throws(() => createSdkPtcComposition({ baseRows: baseRows.slice(1), ptcEvidence: registry }), /Conflicting/)
+  assert.throws(() => createSdkPtcComposition({ baseRows: baseRows.slice(0, 1), ptcEvidence: release }), /Conflicting/)
+  assert.throws(() => createSdkPtcComposition({ ptcEvidence: { ...registry, package: 'unrelated' } }), /inspectPtcBundle/)
+})
+
 test('different same-version bundles get distinct identities but neither proves runtime support', () => {
   assert.equal(release.packageVersion, current.packageVersion)
   assert.notEqual(release.bundleDigest, current.bundleDigest)
